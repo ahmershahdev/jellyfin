@@ -48,12 +48,13 @@ namespace Emby.Server.Implementations.Library
             {
                 try
                 {
-                    FileStream jsonStream = AsyncFile.OpenRead(cacheFilePath);
-
-                    await using (jsonStream.ConfigureAwait(false))
+                    if (IsMediaInfoCacheFresh(cacheFilePath, now))
                     {
-                        mediaInfo = await JsonSerializer.DeserializeAsync<MediaInfo>(jsonStream, _jsonOptions, cancellationToken).ConfigureAwait(false);
-                        // _logger.LogDebug("Found cached media info");
+                        FileStream jsonStream = AsyncFile.OpenRead(cacheFilePath);
+                        await using (jsonStream.ConfigureAwait(false))
+                        {
+                            mediaInfo = await JsonSerializer.DeserializeAsync<MediaInfo>(jsonStream, _jsonOptions, cancellationToken).ConfigureAwait(false);
+                        }
                     }
                 }
                 catch (IOException ex)
@@ -89,14 +90,7 @@ namespace Emby.Server.Implementations.Library
 
                 if (cacheFilePath is not null)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(cacheFilePath) ?? throw new InvalidOperationException("Path can't be a root directory."));
-                    FileStream createStream = AsyncFile.OpenWrite(cacheFilePath);
-                    await using (createStream.ConfigureAwait(false))
-                    {
-                        await JsonSerializer.SerializeAsync(createStream, mediaInfo, _jsonOptions, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    _logger.LogDebug("Saved media info to {0}", cacheFilePath);
+                    await SaveMediaInfoCacheAsync(cacheFilePath, mediaInfo, _logger, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -181,6 +175,41 @@ namespace Emby.Server.Implementations.Library
 
             // Try to estimate this
             mediaSource.InferTotalBitrate(true);
+        }
+
+        internal static bool IsMediaInfoCacheFresh(string cacheFilePath, DateTime utcNow)
+            => File.GetLastWriteTimeUtc(cacheFilePath) > utcNow.AddDays(-1);
+
+        internal static async Task SaveMediaInfoCacheAsync(string cacheFilePath, MediaInfo mediaInfo, ILogger logger, CancellationToken cancellationToken)
+        {
+            var tempPath = cacheFilePath + "." + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture) + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(cacheFilePath) ?? throw new InvalidOperationException("Path can't be a root directory."));
+                var stream = AsyncFile.Create(tempPath);
+                await using (stream.ConfigureAwait(false))
+                {
+                    await JsonSerializer.SerializeAsync(stream, mediaInfo, JsonDefaults.Options, cancellationToken).ConfigureAwait(false);
+                }
+
+                File.Move(tempPath, cacheFilePath, true);
+                logger.LogDebug("Saved media info to {CachePath}", cacheFilePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogDebug(ex, "Could not save cached media info to {CachePath}", cacheFilePath);
+            }
+            finally
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogDebug(ex, "Could not delete temporary media info file {TempPath}", tempPath);
+                }
+            }
         }
 
         public Task AddMediaInfoWithProbe(MediaSourceInfo mediaSource, bool isAudio, bool addProbeDelay, CancellationToken cancellationToken)

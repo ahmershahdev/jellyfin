@@ -793,20 +793,22 @@ namespace Emby.Server.Implementations.Library
             MediaInfo mediaInfo = null;
             var cacheFilePath = string.IsNullOrEmpty(cacheKey) ? null : Path.Combine(_appPaths.CachePath, "mediainfo", cacheKey.GetMD5().ToString("N", CultureInfo.InvariantCulture) + ".json");
 
-            if (!string.IsNullOrEmpty(cacheKey))
+            if (cacheFilePath is not null)
             {
-                FileStream jsonStream = AsyncFile.OpenRead(cacheFilePath);
                 try
                 {
-                    mediaInfo = await JsonSerializer.DeserializeAsync<MediaInfo>(jsonStream, _jsonOptions, cancellationToken).ConfigureAwait(false);
+                    if (!isLiveStream || LiveStreamHelper.IsMediaInfoCacheFresh(cacheFilePath, now))
+                    {
+                        FileStream jsonStream = AsyncFile.OpenRead(cacheFilePath);
+                        await using (jsonStream.ConfigureAwait(false))
+                        {
+                            mediaInfo = await JsonSerializer.DeserializeAsync<MediaInfo>(jsonStream, _jsonOptions, cancellationToken).ConfigureAwait(false);
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
                     _logger.LogDebug(ex, "Error parsing cached media info.");
-                }
-                finally
-                {
-                    await jsonStream.DisposeAsync().ConfigureAwait(false);
                 }
             }
 
@@ -835,14 +837,7 @@ namespace Emby.Server.Implementations.Library
 
                 if (cacheFilePath is not null)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(cacheFilePath));
-                    FileStream createStream = AsyncFile.Create(cacheFilePath);
-                    await using (createStream.ConfigureAwait(false))
-                    {
-                        await JsonSerializer.SerializeAsync(createStream, mediaInfo, _jsonOptions, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    // _logger.LogDebug("Saved media info to {0}", cacheFilePath);
+                    await LiveStreamHelper.SaveMediaInfoCacheAsync(cacheFilePath, mediaInfo, _logger, cancellationToken).ConfigureAwait(false);
                 }
             }
 
